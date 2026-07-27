@@ -9,3 +9,8 @@ local.properties
 /captures
 .externalNativeBuild
 .cxx
+
+# Release signing — must never be committed. See DISTRIBUTION.md.
+keystore.properties
+*.jks
+*.keystore

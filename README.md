@@ -23,15 +23,19 @@ Studio prompts to upgrade AGP, that is safe to accept once the project has built
 Requirements: JDK 17 (Android Studio bundles it), a physical phone running Android 8.0 or
 newer. The emulator works for everything except scanning, which needs a real camera.
 
-Run the tests with `./gradlew test` or from the test folder in Android Studio. There are 60 of
+Run the tests with `./gradlew test` or from the test folder in Android Studio. There are 66 of
 them, covering the matching engine, the search, the scan stabiliser and the spreadsheet parser.
 They are plain JVM tests — no emulator, a couple of seconds to run.
 
-**On the missing APK:** I could not produce one. The sandbox this was written in has network
-access to a few package registries only, and both `maven.google.com` and Maven Central are
-blocked, so there is no way to fetch the Android SDK or any AndroidX artifact there. Everything
-that could be verified without them was: the matching engine, the search, the stabiliser and
-the parser were compiled and run against the test suite before delivery.
+## Shipping it to the social workers
+
+The app is distributed **outside the Play Store**, so it can stay offline: a tagged commit builds
+and signs a release APK in GitHub Actions, publishes it as a GitHub Release, and
+[Obtainium](https://github.com/ImranR98/Obtainium) on each phone offers the update with one tap.
+The letter app keeps its no-internet guarantee; the separate updater app does the network.
+
+The full playbook — creating the signing key, the four CI secrets, cutting a release, and the
+five-minute per-phone onboarding sheet — is in **[DISTRIBUTION.md](DISTRIBUTION.md)**.
 
 ## The resident list
 
