@@ -149,12 +149,7 @@ fun ScanScreen(
         }
 
         if (sheet == null) {
-            IdleBar(
-                onOpenStack = onOpenStack,
-                onSearch = onSearch,
-                onForceNow = onForceNow,
-                letterCount = letterCount
-            )
+            IdleBar(onSearch = onSearch, onForceNow = onForceNow)
         } else {
             CandidateSheetPanel(
                 sheet = sheet,
@@ -221,8 +216,6 @@ private fun PermissionPrompt(onRequest: () -> Unit) {
 
 @Composable
 private fun IdleBar(
-    letterCount: Int,
-    onOpenStack: () -> Unit,
     onSearch: () -> Unit,
     onForceNow: () -> Unit
 ) {
@@ -231,33 +224,24 @@ private fun IdleBar(
             .fillMaxWidth()
             .background(Tokens.Surface, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
             .padding(horizontal = 12.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Forces a decision on the current frame instead of waiting for the recogniser to grow
-        // more certain — useful when confidence is hovering just under the bar.
+        // more certain — useful when confidence is hovering just under the bar. The stack itself
+        // is reached through the count chip at the top of the camera view.
         PillButton(
             text = "Jetzt erkennen",
             onClick = onForceNow,
-            height = 52,
+            height = 62,
             background = Tokens.SurfaceVariantStrong,
             contentColor = Tokens.OnSurface,
             fontSize = 16
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedPillButton(
-                text = "Stapel ($letterCount)",
-                onClick = onOpenStack,
-                modifier = Modifier.weight(1f)
-            )
-            OutlinedPillButton(
-                text = "Manuell suchen",
-                onClick = onSearch,
-                modifier = Modifier.weight(1f)
-            )
-        }
+        OutlinedPillButton(
+            text = "Manuell suchen",
+            onClick = onSearch,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 

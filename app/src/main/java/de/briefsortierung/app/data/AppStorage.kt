@@ -10,16 +10,14 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 /**
- * All persistent state, kept as a handful of JSON files in the app's private directory.
+ * The little that is persisted, kept as JSON files in the app's private directory: the app
+ * settings and some metadata about the loaded list. Deliberately *not* here is anything about
+ * the mail itself — recipient names, matched rooms, delivery history — which stays in memory for
+ * the session only, so no personal data about the mail ever touches the disk.
  *
- * A database would be over-engineering here: the whole data set is a few hundred residents and
- * at most a few dozen letters at a time, and it is written a few times per stack. Plain files
- * also keep the build free of an annotation processor, which is one less thing to go wrong on
- * a first sync.
- *
- * The resident list itself is stored as the original spreadsheet and re-parsed at launch,
- * rather than being converted into a second, derived copy that could drift out of step with
- * the file the user actually chose.
+ * The resident list is the one substantial thing kept, stored as the original spreadsheet the
+ * user picked and re-parsed at launch rather than converted into a second copy that could drift.
+ * Plain files (no database, no annotation processor) are ample for a few hundred residents.
  */
 class AppStorage(private val context: Context) {
 
@@ -33,9 +31,18 @@ class AppStorage(private val context: Context) {
 
     private val settingsFile get() = File(dir, "settings.json")
     private val metaFile get() = File(dir, "list_meta.json")
-    private val stackFile get() = File(dir, "current_stack.json")
-    private val historyFile get() = File(dir, "history.json")
     val residentSourceFile: File get() = File(dir, "residents.source")
+
+    // Legacy files from builds that used to persist the pile and its history. Recipient names
+    // and rooms are personal data, so nothing writes these any more; we only delete them.
+    private val legacyStackFile get() = File(dir, "current_stack.json")
+    private val legacyHistoryFile get() = File(dir, "history.json")
+
+    /** Removes any recipient data an older build may have left on disk. Called once at launch. */
+    fun purgeLetterData() {
+        legacyStackFile.delete()
+        legacyHistoryFile.delete()
+    }
 
     // ---------------------------------------------------------------- settings
 
@@ -74,32 +81,6 @@ class AppStorage(private val context: Context) {
                 }
             }
         return uri.lastPathSegment?.substringAfterLast('/') ?: "bewohner.xlsx"
-    }
-
-    // ---------------------------------------------------------------- stack
-
-    fun loadStack(): StackSession? =
-        if (stackFile.exists()) runCatching { json.decodeFromString<StackSession>(stackFile.readText()) }.getOrNull()
-        else null
-
-    fun saveStack(stack: StackSession?) {
-        if (stack == null) stackFile.delete() else write(stackFile, stack)
-    }
-
-    // ---------------------------------------------------------------- history
-
-    fun loadHistory(): List<HistoryEntry> =
-        if (historyFile.exists()) {
-            runCatching { json.decodeFromString<List<HistoryEntry>>(historyFile.readText()) }.getOrElse { emptyList() }
-        } else emptyList()
-
-    fun appendHistory(entry: HistoryEntry) {
-        val updated = (listOf(entry) + loadHistory()).take(200)
-        write(historyFile, updated)
-    }
-
-    fun clearHistory() {
-        historyFile.delete()
     }
 
     // ---------------------------------------------------------------- plumbing

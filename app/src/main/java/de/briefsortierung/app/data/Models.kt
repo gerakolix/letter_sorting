@@ -70,14 +70,3 @@ data class ListMeta(
     val personCount: Int,
     val issues: List<String> = emptyList()
 )
-
-@Serializable
-data class HistoryEntry(
-    val id: String,
-    val startedAt: Long,
-    val finishedAt: Long,
-    val letterCount: Int,
-    val resolvedCount: Int,
-    val openCount: Int,
-    val rooms: List<String> = emptyList()
-)

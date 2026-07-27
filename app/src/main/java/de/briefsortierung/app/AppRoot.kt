@@ -34,7 +34,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.briefsortierung.app.ui.screens.DoneScreen
-import de.briefsortierung.app.ui.screens.HistoryScreen
 import de.briefsortierung.app.ui.screens.LabelScreen
 import de.briefsortierung.app.ui.screens.ScanScreen
 import de.briefsortierung.app.ui.screens.SearchScreen
@@ -127,8 +126,7 @@ fun AppRoot() {
                         busy = state.busy,
                         onPickFile = { filePicker.launch(arrayOf("*/*")) },
                         onScan = viewModel::startScanning,
-                        onSettings = { viewModel.go(Screen.SETTINGS) },
-                        onHistory = { viewModel.go(Screen.HISTORY) }
+                        onSettings = { viewModel.go(Screen.SETTINGS) }
                     )
 
                     Screen.SCAN -> ScanScreen(
@@ -204,12 +202,6 @@ fun AppRoot() {
                         personCount = state.residentCount,
                         onChange = viewModel::updateSettings,
                         onReplaceList = { filePicker.launch(arrayOf("*/*")) },
-                        onBack = viewModel::back
-                    )
-
-                    Screen.HISTORY -> HistoryScreen(
-                        entries = state.history,
-                        onClear = viewModel::clearHistory,
                         onBack = viewModel::back
                     )
                 }

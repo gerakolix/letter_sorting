@@ -173,8 +173,16 @@ a keyboard or a page of prose can contain a word that matches a resident's surna
 to clear the bar. So before a middling match is allowed to buzz, the frame has to *look like a
 letter*: it must carry at least one thing an envelope has and a random surface does not — a
 postcode-and-city line, a street-and-house-number line, or a leading honorific (`Herrn`, `Frau`,
-`Familie`, …). A frame with no such structure has to reach a much higher confidence (82%) before
-it counts, which is what stops the phantom "63% while hovering over the keyboard" trigger.
+`Familie`, …). A frame with no such structure has to reach a much higher confidence (85%) before
+it counts, which is what stops the phantom "63% while hovering over the keyboard" (or over a
+chat window) trigger.
+
+**Not offering names that barely match.** Separately from *whether* to fire, there is the
+question of *which* names to put on the sheet. A read shares a stray syllable with plenty of
+residents, and those coincidences score low. Anything under 45%, or more than 35 points behind
+the leader, is dropped rather than shown — even behind the swipe — because a "very unmatching"
+name in the list only invites a wrong pick. The leader itself always survives, since it had to
+clear the match threshold to get onto the sheet at all.
 
 **Forcing a decision.** Occasionally a real envelope has no structure the parser can anchor on,
 or the confidence sits just under the bar and the recogniser keeps hunting for a better read. A
@@ -189,10 +197,10 @@ recipient. All of these are nudges rather than gates, so a strong name match on 
 laid-out envelope still wins.
 
 **More suggestions on demand.** The sheet shows the best match and up to two alternatives at a
-glance. Swiping it up (or tapping the handle) reveals the rest of the ranked list, including the
-guesses that fell below the confidence bar, shown dimmed. A ✕ on the sheet cancels the scan
-without committing anything and quiets that envelope for the cooldown, for when the recogniser
-locks onto the wrong letter in a hurried stack.
+glance. Swiping it up (or tapping the handle) reveals the remaining plausible candidates — those
+between the offer floor and the match threshold — shown dimmed. A ✕ on the sheet cancels the
+scan without committing anything and quiets that envelope for the cooldown, for when the
+recogniser locks onto the wrong letter in a hurried stack.
 
 ## Privacy
 
@@ -200,6 +208,13 @@ The app has **no `INTERNET` permission**. That is enforced by the system rather 
 the code: names and room numbers physically cannot leave the device. Text recognition uses the
 bundled ML Kit model, which ships inside the APK and needs neither Google Play Services nor a
 network call. Cloud backup and device-to-device transfer are switched off for the app's data.
+
+Nothing about the mail is written to disk, either. The pile being sorted — recipient names,
+matched rooms, the raw OCR text — lives in memory for the session only and is gone when the app
+closes; there is no delivery history kept. The one thing persisted is the resident list itself
+(the spreadsheet you load) plus the app settings. The trade-off is deliberate: if the app is
+killed mid-pile, the current stack is lost, which is the price of keeping no recipient data on
+the device.
 
 ## Project layout
 
@@ -229,13 +244,12 @@ is a `when` over an enum in the same state the letters live in).
   what physically matches the stack, so an unresolved letter comes up in its natural position
   rather than at the end. Its button reads *Beiseite gelegt* instead of *Geschrieben ✓*, and the
   summary says those letters were set aside — which is what actually happens.
-- **The idle scan screen** gained a slim bar with *Jetzt erkennen*, *Stapel* and *Manuell
-  suchen*. The mockup only shows B2 with the candidate sheet open; without this there is no way
-  to force a decision, reach the stack overview or start manual search when nothing has matched.
+- **The idle scan screen** gained a slim bar with a large *Jetzt erkennen* button and a
+  full-width *Manuell suchen*. The mockup only shows B2 with the candidate sheet open; without
+  this there is no way to force a decision or start manual search when nothing has matched. The
+  stack overview is reached through the count chip at the top of the camera view.
 - **File issues** are surfaced on the start screen as a red card. The mockup shows a
   "0 Fehler" counter; this makes the non-zero case actionable.
-- **A history screen** was added, reachable from the start screen, since finished stacks are
-  now archived on the device.
 - **Icons** are the placeholder-free minimum: text glyphs and shapes rather than Material
   Symbols, to keep the APK free of the full icon set. Swapping in real icons is a small change.
 

@@ -6,7 +6,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.briefsortierung.app.data.AppSettings
 import de.briefsortierung.app.data.AppStorage
-import de.briefsortierung.app.data.HistoryEntry
 import de.briefsortierung.app.data.LetterRecord
 import de.briefsortierung.app.data.LetterStatus
 import de.briefsortierung.app.data.ListMeta
@@ -31,7 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class Screen { START, SCAN, STACK, SEARCH, LABEL, DONE, SETTINGS, HISTORY }
+enum class Screen { START, SCAN, STACK, SEARCH, LABEL, DONE, SETTINGS }
 
 /** The bottom sheet on the scan screen: up to three candidates with one of them selected. */
 data class CandidateSheet(
@@ -64,7 +63,6 @@ data class UiState(
     val searchTargetLetterId: String? = null,
     val labelIndex: Int = 0,
     val labelListMode: Boolean = false,
-    val history: List<HistoryEntry> = emptyList(),
     val finished: StackSession? = null,
     val busy: Boolean = false,
     val message: String? = null
@@ -100,25 +98,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         /**
          * A frame with no envelope structure (no postcode, street or honorific) must clear a
-         * much higher bar before it is allowed to buzz — otherwise a keyboard or a book page
-         * with a name-like word on it triggers a phantom match. "Jetzt erkennen" overrides this.
+         * much higher bar before it is allowed to buzz — otherwise a keyboard, a chat window or
+         * a book page with a name-like word on it triggers a phantom match. "Jetzt erkennen"
+         * overrides this.
          */
-        private const val UNSTRUCTURED_MIN_CONFIDENCE = 82
+        private const val UNSTRUCTURED_MIN_CONFIDENCE = 85
+
+        /**
+         * The floor for *offering* a candidate at all. A name that only shares a few letters with
+         * the read scores low, and putting it on the sheet — even dimmed, even behind a swipe —
+         * only invites a wrong pick. Below this it is dropped entirely.
+         */
+        private const val MIN_PROPOSED_CONFIDENCE = 45
+
+        /**
+         * And relative to the leader: once the best match is strong, an alternative far below it
+         * is noise, not a genuine second guess. Drop anything more than this many points behind.
+         */
+        private const val MAX_PROPOSED_GAP = 35
+    }
+
+    /**
+     * Keeps only the candidates worth showing: the leader plus any genuinely close runners-up.
+     * The leader always survives (it cleared the match threshold to get here); the point is to
+     * strip the "very unmatching" names that share a stray syllable.
+     */
+    private fun proposable(candidates: List<MatchCandidate>, threshold: Int): List<MatchCandidate> {
+        if (candidates.isEmpty()) return candidates
+        val top = candidates.first().confidence
+        val floor = maxOf(minOf(MIN_PROPOSED_CONFIDENCE, threshold), top - MAX_PROPOSED_GAP)
+        return candidates.filter { it.confidence >= floor }
     }
 
     init {
+        // No recipient data is ever written to disk (only the resident list and settings are),
+        // so a stack lives in memory for the session and starts empty. Delete anything an older
+        // build might have left behind.
+        storage.purgeLetterData()
         viewModelScope.launch {
             val settings = storage.loadSettings()
             val meta = storage.loadListMeta()
-            val history = storage.loadHistory()
-            val stack = storage.loadStack()
 
             _state.value = _state.value.copy(
                 settings = settings,
-                listMeta = meta,
-                history = history,
-                stack = stack,
-                labelIndex = firstUnlabeled(stack)
+                listMeta = meta
             )
             if (meta != null) loadResidentsFromDisk(meta)
         }
@@ -210,7 +233,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             sheet = null,
             finished = null
         )
-        storage.saveStack(stack)
     }
 
     fun back() {
@@ -221,7 +243,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             Screen.SEARCH -> searchReturnScreen
             Screen.LABEL -> Screen.STACK
             Screen.SETTINGS -> if (current.stack == null) Screen.START else Screen.SCAN
-            Screen.HISTORY -> Screen.START
             Screen.DONE, Screen.START -> Screen.START
         }
         if (target == Screen.SCAN) {
@@ -321,7 +342,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         _state.value = current.copy(
             sheet = CandidateSheet(
-                candidates = candidates,
+                candidates = proposable(candidates, current.settings.matchThreshold),
                 selectedIndex = 0,
                 rawText = result.rawText,
                 readLine = result.usedLine,
@@ -392,7 +413,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         lastResult = null
         feedback.confirmed(current.settings.vibrateOnMatch)
         _state.value = current.copy(stack = stack, sheet = null)
-        storage.saveStack(stack)
     }
 
     // ---------------------------------------------------------------- stack editing
@@ -402,7 +422,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val stack = current.stack ?: return
         val updated = stack.copy(letters = stack.letters.filterNot { it.id == id })
         _state.value = current.copy(stack = updated, labelIndex = firstUnlabeled(updated))
-        storage.saveStack(updated)
     }
 
     fun openSearch(letterId: String? = null) {
@@ -531,7 +550,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             letters = stack.letters.map { if (it.id == id) transform(it) else it }
         )
         _state.value = current.copy(stack = updated, labelIndex = firstUnlabeled(updated))
-        storage.saveStack(updated)
     }
 
     // ---------------------------------------------------------------- labelling
@@ -563,7 +581,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             letters = stack.letters.map { if (it.id == letterId) it.copy(labeled = labelled) else it }
         )
         val nextIndex = firstUnlabeled(updated)
-        storage.saveStack(updated)
 
         if (updated.letters.all { it.labeled }) {
             finishStack(updated)
@@ -573,25 +590,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun finishStack(stack: StackSession) {
+        // The finished stack is held in memory only for the summary screen; nothing about it is
+        // written to disk, so it is gone the moment the user starts a new one or closes the app.
         val finished = stack.copy(finishedAt = System.currentTimeMillis())
-        storage.appendHistory(
-            HistoryEntry(
-                id = finished.id,
-                startedAt = finished.startedAt,
-                finishedAt = finished.finishedAt ?: System.currentTimeMillis(),
-                letterCount = finished.letters.size,
-                resolvedCount = finished.resolvedCount,
-                openCount = finished.openCount,
-                rooms = finished.letters.mapNotNull { it.room }.distinct()
-            )
-        )
-        storage.saveStack(null)
         _state.value = _state.value.copy(
             screen = Screen.DONE,
             stack = null,
             finished = finished,
-            labelIndex = 0,
-            history = storage.loadHistory()
+            labelIndex = 0
         )
     }
 
@@ -607,7 +613,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             labelIndex = 0,
             reviewMode = false
         )
-        storage.saveStack(stack)
     }
 
     fun reviewFinishedStack() {
@@ -623,11 +628,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.value = _state.value.copy(settings = updated)
     }
 
-    fun clearHistory() {
-        storage.clearHistory()
-        _state.value = _state.value.copy(history = emptyList())
-    }
-
     // ---------------------------------------------------------------- helpers
 
     private fun newStack() = StackSession(
@@ -640,8 +640,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Where the labelling pointer belongs: the first letter in the reversed queue that has not
-     * been written yet. Deriving it from the letters instead of storing it separately means the
-     * app resumes at the right envelope after being closed mid-pile.
+     * been written yet. Deriving it from the letters rather than storing a separate index keeps
+     * it correct however the stack is edited.
      */
     private fun firstUnlabeled(stack: StackSession?): Int {
         val queue = stack?.labellingOrder ?: return 0

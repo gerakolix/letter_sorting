@@ -52,8 +52,7 @@ fun StartScreen(
     busy: Boolean,
     onPickFile: () -> Unit,
     onScan: () -> Unit,
-    onSettings: () -> Unit,
-    onHistory: () -> Unit
+    onSettings: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize().background(Tokens.Surface)) {
 
@@ -99,15 +98,7 @@ fun StartScreen(
                 fontSize = 19,
                 enabled = residentCount > 0 && !busy
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextLinkButton("Einstellungen", onSettings, modifier = Modifier.weight(1f))
-                TextLinkButton(
-                    "Verlauf",
-                    onHistory,
-                    modifier = Modifier.weight(1f),
-                    color = Tokens.OnSurfaceVariant
-                )
-            }
+            TextLinkButton("Einstellungen", onSettings, modifier = Modifier.fillMaxWidth())
         }
     }
 }
