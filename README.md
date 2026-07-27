@@ -140,6 +140,11 @@ Ranking is layered so the forgiving behaviour never buries the obvious answer: a
 always outranks a fuzzy one, and among equals the person whose name the query covers most
 completely comes first — which is why `ma` puts Max above Maxim.
 
+Manual search is also a **mode you can stay in**, not just a one-off detour. When the light is
+bad or a run of envelopes is handwritten, committing a letter from the search screen clears the
+field and confirms the room without reopening the camera, so the next name can go straight in.
+The back arrow is the way back to scanning.
+
 ## When the phone buzzes
 
 A live camera produces several readings a second and single frames are noisy: a hand moves,
@@ -159,6 +164,32 @@ Two vibration patterns carry two meanings: one short pulse for "I found someone"
 for "I read the name but nobody fits". The user can tell without looking whether the next tap is
 one button or three.
 
+**Not firing on things that are not letters.** The camera reads whatever is in front of it, and
+a keyboard or a page of prose can contain a word that matches a resident's surname well enough
+to clear the bar. So before a middling match is allowed to buzz, the frame has to *look like a
+letter*: it must carry at least one thing an envelope has and a random surface does not — a
+postcode-and-city line, a street-and-house-number line, or a leading honorific (`Herrn`, `Frau`,
+`Familie`, …). A frame with no such structure has to reach a much higher confidence (82%) before
+it counts, which is what stops the phantom "63% while hovering over the keyboard" trigger.
+
+**Forcing a decision.** Occasionally a real envelope has no structure the parser can anchor on,
+or the confidence sits just under the bar and the recogniser keeps hunting for a better read. A
+*Jetzt erkennen* button on the idle bar commits the current best guess immediately, bypassing
+both the two-frame wait and the structure gate.
+
+**Sender above, recipient below.** German mail usually prints the sender small at the top and
+the recipient larger below it, though nothing guarantees a sender is present at all. The parser
+anchors on the postcode and walks upwards to the name, discounts lines high on the envelope, and
+— when the OCR engine reports line heights — treats the larger print as the more likely
+recipient. All of these are nudges rather than gates, so a strong name match on an awkwardly
+laid-out envelope still wins.
+
+**More suggestions on demand.** The sheet shows the best match and up to two alternatives at a
+glance. Swiping it up (or tapping the handle) reveals the rest of the ranked list, including the
+guesses that fell below the confidence bar, shown dimmed. A ✕ on the sheet cancels the scan
+without committing anything and quiets that envelope for the cooldown, for when the recogniser
+locks onto the wrong letter in a hurried stack.
+
 ## Privacy
 
 The app has **no `INTERNET` permission**. That is enforced by the system rather than promised by
@@ -177,7 +208,7 @@ app/src/main/java/de/briefsortierung/app/
   scan/         CameraX + ML Kit analyser, vibration and sound
   vm/           AppViewModel — all app state in one place
   ui/           theme tokens, shared components, one file per screen
-app/src/test/   60 JVM unit tests
+app/src/test/   66 JVM unit tests
 ```
 
 A few deliberate non-choices worth knowing about, since each one is a dependency that is *not*
@@ -194,9 +225,9 @@ is a `when` over an enum in the same state the letters live in).
   what physically matches the stack, so an unresolved letter comes up in its natural position
   rather than at the end. Its button reads *Beiseite gelegt* instead of *Geschrieben ✓*, and the
   summary says those letters were set aside — which is what actually happens.
-- **The idle scan screen** gained a slim bar with *Stapel* and *Manuell suchen*. The mockup only
-  shows B2 with the candidate sheet open; without this there is no way to reach the stack
-  overview or manual search when nothing has matched.
+- **The idle scan screen** gained a slim bar with *Jetzt erkennen*, *Stapel* and *Manuell
+  suchen*. The mockup only shows B2 with the candidate sheet open; without this there is no way
+  to force a decision, reach the stack overview or start manual search when nothing has matched.
 - **File issues** are surfaced on the start screen as a red card. The mockup shows a
   "0 Fehler" counter; this makes the non-zero case actionable.
 - **A history screen** was added, reachable from the start screen, since finished stacks are

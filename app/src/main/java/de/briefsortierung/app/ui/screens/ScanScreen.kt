@@ -12,6 +12,9 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +23,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,6 +40,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -71,6 +78,8 @@ fun ScanScreen(
     onAccept: () -> Unit,
     onSearch: () -> Unit,
     onUnknown: () -> Unit,
+    onForceNow: () -> Unit,
+    onCancel: () -> Unit,
     onOpenStack: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -140,14 +149,20 @@ fun ScanScreen(
         }
 
         if (sheet == null) {
-            IdleBar(onOpenStack = onOpenStack, onSearch = onSearch, letterCount = letterCount)
+            IdleBar(
+                onOpenStack = onOpenStack,
+                onSearch = onSearch,
+                onForceNow = onForceNow,
+                letterCount = letterCount
+            )
         } else {
             CandidateSheetPanel(
                 sheet = sheet,
                 onSelect = onSelect,
                 onAccept = onAccept,
                 onSearch = onSearch,
-                onUnknown = onUnknown
+                onUnknown = onUnknown,
+                onCancel = onCancel
             )
         }
     }
@@ -205,25 +220,44 @@ private fun PermissionPrompt(onRequest: () -> Unit) {
 }
 
 @Composable
-private fun IdleBar(letterCount: Int, onOpenStack: () -> Unit, onSearch: () -> Unit) {
-    Row(
+private fun IdleBar(
+    letterCount: Int,
+    onOpenStack: () -> Unit,
+    onSearch: () -> Unit,
+    onForceNow: () -> Unit
+) {
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(Tokens.Surface, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
             .padding(horizontal = 12.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        OutlinedPillButton(
-            text = "Stapel ($letterCount)",
-            onClick = onOpenStack,
-            modifier = Modifier.weight(1f)
+        // Forces a decision on the current frame instead of waiting for the recogniser to grow
+        // more certain — useful when confidence is hovering just under the bar.
+        PillButton(
+            text = "Jetzt erkennen",
+            onClick = onForceNow,
+            height = 52,
+            background = Tokens.SurfaceVariantStrong,
+            contentColor = Tokens.OnSurface,
+            fontSize = 16
         )
-        OutlinedPillButton(
-            text = "Manuell suchen",
-            onClick = onSearch,
-            modifier = Modifier.weight(1f)
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedPillButton(
+                text = "Stapel ($letterCount)",
+                onClick = onOpenStack,
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedPillButton(
+                text = "Manuell suchen",
+                onClick = onSearch,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 
@@ -238,35 +272,88 @@ private fun CandidateSheetPanel(
     onSelect: (Int) -> Unit,
     onAccept: () -> Unit,
     onSearch: () -> Unit,
-    onUnknown: () -> Unit
+    onUnknown: () -> Unit,
+    onCancel: () -> Unit
 ) {
+    // Collapsed, the sheet shows only the confident rows (never more than three) so the common
+    // case reads at a glance. Swiping up — or tapping the handle — reveals the rest, including
+    // the guesses that fell below the confidence bar. State is keyed to the envelope so the next
+    // letter starts collapsed again.
+    var expanded by remember(sheet.fingerprint) { mutableStateOf(false) }
+    val dragState = rememberDraggableState { delta ->
+        if (delta < -6f) expanded = true else if (delta > 6f) expanded = false
+    }
+
+    val confidentCount = sheet.candidates.count { it.confidence >= sheet.threshold }
+    val collapsedCount = confidentCount.coerceIn(1, 3)
+    val hiddenCount = sheet.candidates.size - collapsedCount
+    val shown = if (expanded) sheet.candidates else sheet.candidates.take(collapsedCount)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(Tokens.Surface, RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-            .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 20.dp)
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 20.dp)
     ) {
+        // The grab handle doubles as the drag target and a close button on the right.
         Box(
             modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .size(width = 32.dp, height = 4.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(Tokens.TrackInactive)
-        )
-        Spacer(Modifier.height(12.dp))
+                .fillMaxWidth()
+                .draggable(dragState, Orientation.Vertical)
+                .clickable(enabled = !sheet.isEmpty && hiddenCount > 0) { expanded = !expanded }
+                .padding(vertical = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(width = 32.dp, height = 4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Tokens.TrackInactive)
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(Tokens.SurfaceVariant)
+                    .clickable(onClick = onCancel),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("✕", color = Tokens.OnSurfaceVariant, fontSize = 14.sp)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
 
         if (sheet.isEmpty) {
             NoMatchPanel(sheet)
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                sheet.candidates.forEachIndexed { position, candidate ->
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 340.dp)
+                    .then(if (expanded) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                shown.forEachIndexed { position, candidate ->
                     CandidateRow(
                         candidate = candidate,
                         selected = position == sheet.selectedIndex,
                         primary = position == 0,
+                        dimmed = candidate.confidence < sheet.threshold,
                         onClick = { onSelect(position) }
                     )
                 }
+            }
+            if (!expanded && hiddenCount > 0) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "↑ $hiddenCount weitere ${if (hiddenCount == 1) "Vorschlag" else "Vorschläge"}",
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .clickable { expanded = true },
+                    color = Tokens.OnSurfaceVariant,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
             }
             Spacer(Modifier.height(14.dp))
             PillButton(
@@ -321,6 +408,7 @@ private fun CandidateRow(
     candidate: MatchCandidate,
     selected: Boolean,
     primary: Boolean,
+    dimmed: Boolean,
     onClick: () -> Unit
 ) {
     val background = if (primary) Tokens.Primary else Tokens.SurfaceVariant
@@ -331,6 +419,7 @@ private fun CandidateRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
+            .alpha(if (dimmed) 0.55f else 1f)
             .background(background)
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = if (primary) 14.dp else 12.dp),

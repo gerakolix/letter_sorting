@@ -23,7 +23,9 @@ data class MatchResult(
      * Stable identifier for "the envelope currently in front of the camera", derived from the
      * name lines only. Used to avoid firing twice on the same letter while it is still in view.
      */
-    val fingerprint: String
+    val fingerprint: String,
+    /** Whether the frame actually looks like an addressed envelope. See [ParsedAddress]. */
+    val hasStructure: Boolean = false
 ) {
     val best: MatchCandidate? get() = candidates.firstOrNull()
 }
@@ -36,7 +38,11 @@ data class MatchConfig(
     val missingFirstNamePenalty: Double = 0.84,
     val prefilterKeep: Int = 60,
     val prefilterMinOverlap: Double = 0.22,
-    val maxCandidates: Int = 3
+    /**
+     * How many rows the sheet can show. Three are visible at a glance; the rest are revealed
+     * when the user swipes the sheet up, which is why this is larger than the old three.
+     */
+    val maxCandidates: Int = 8
 )
 
 /**
@@ -78,14 +84,16 @@ class Matcher(
     fun match(lines: List<OcrLine>, includeMovedOut: Boolean = true): MatchResult {
         memo.clear()
         val rawText = lines.joinToString("\n") { it.text }
-        val nameLines = AddressParser.nameLines(lines)
+        val parsed = AddressParser.parse(lines)
+        val nameLines = parsed.nameLines
+        val hasStructure = parsed.hasStructure
         if (nameLines.isEmpty()) {
-            return MatchResult(emptyList(), null, rawText, "")
+            return MatchResult(emptyList(), null, rawText, "", hasStructure)
         }
 
         val fingerprint = fingerprintOf(nameLines)
         val pool = if (includeMovedOut) index.indexed else index.indexed.filter { !it.resident.movedOut }
-        if (pool.isEmpty()) return MatchResult(emptyList(), nameLines.first().text, rawText, fingerprint)
+        if (pool.isEmpty()) return MatchResult(emptyList(), nameLines.first().text, rawText, fingerprint, hasStructure)
 
         val bestByResident = HashMap<String, Scored>(pool.size)
 
@@ -121,11 +129,11 @@ class Matcher(
 
         val ranked = bestByResident.values.sortedByDescending { it.score }
         if (ranked.isEmpty()) {
-            return MatchResult(emptyList(), nameLines.first().text, rawText, fingerprint)
+            return MatchResult(emptyList(), nameLines.first().text, rawText, fingerprint, hasStructure)
         }
 
         val candidates = buildCandidates(ranked)
-        return MatchResult(candidates, ranked.first().line, rawText, fingerprint)
+        return MatchResult(candidates, ranked.first().line, rawText, fingerprint, hasStructure)
     }
 
     /** Convenience entry point for plain text (tests, manual paste, single-line input). */

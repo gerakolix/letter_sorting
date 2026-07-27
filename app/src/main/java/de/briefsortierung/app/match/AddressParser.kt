@@ -28,6 +28,22 @@ data class NameLine(
 )
 
 /**
+ * The result of looking at one frame: the name candidates, plus whether the frame actually
+ * looks like an addressed envelope at all.
+ *
+ * [hasStructure] is the honest answer to "is the camera even pointed at a letter?". It is true
+ * only when the frame carries at least one thing an envelope has and a random surface (a
+ * keyboard, a book, a poster) does not: a postcode-and-city line, a street-and-house-number
+ * line, or a leading honorific. A page of prose can happen to contain a word that matches a
+ * resident's surname, and without this flag the scanner would buzz at it. See the caller in the
+ * view model for how a structureless frame is held to a much higher confidence bar.
+ */
+data class ParsedAddress(
+    val nameLines: List<NameLine>,
+    val hasStructure: Boolean
+)
+
+/**
  * Pulls the plausible recipient-name lines out of a raw OCR block.
  *
  * An envelope contains far more text than the name: sender, street, postcode, country,
@@ -80,13 +96,27 @@ object AddressParser {
 
     private const val MAX_CANDIDATES = 6
 
-    fun nameLines(rawLines: List<OcrLine>): List<NameLine> {
+    /** Kept for callers and tests that only want the name candidates. */
+    fun nameLines(rawLines: List<OcrLine>): List<NameLine> = parse(rawLines).nameLines
+
+    fun parse(rawLines: List<OcrLine>): ParsedAddress {
         val lines = rawLines
             .map { it.copy(text = it.text.trim().replace(Regex("\\s+"), " ")) }
             .filter { it.text.length >= 2 }
-        if (lines.isEmpty()) return emptyList()
+        if (lines.isEmpty()) return ParsedAddress(emptyList(), hasStructure = false)
 
         val kinds = lines.map { classify(it.text) }
+
+        // Does this frame look like an envelope at all? A postcode line, a street line or a
+        // leading honorific are things a letter has and a keyboard or a book page does not.
+        val hasStructure = kinds.any { it == Kind.POSTAL || it == Kind.STREET } ||
+            lines.any { HONORIFIC.containsMatchIn(it.text) }
+
+        // Recipients are usually printed larger than the sender and the surrounding address
+        // lines. When the OCR engine reports line heights we use that as a mild signal, on top
+        // of vertical position, to tell the recipient block from the sender block.
+        val positiveHeights = lines.map { it.height }.filter { it > 0f }.sorted()
+        val medianHeight = positiveHeights.getOrNull(positiveHeights.size / 2) ?: 0f
 
         // The recipient block sits lower than the sender block. When geometry is available we
         // pick the lowest postcode line; otherwise the last one in reading order.
@@ -145,6 +175,18 @@ object AddressParser {
                 w = 0.35
                 reason = "oben (vermutlich Absender)"
             }
+            // Larger print is the recipient, smaller print near the top is the sender. Only a
+            // nudge — a strong name match on a small line still wins.
+            if (medianHeight > 0f && lines[idx].height > 0f) {
+                val ratio = lines[idx].height / medianHeight
+                if (ratio >= 1.25f) {
+                    w = minOf(0.85, w + 0.2)
+                    reason = "große Schrift (vermutlich Empfänger)"
+                } else if (ratio <= 0.8f) {
+                    w = maxOf(0.2, w - 0.1)
+                    if (reason == "freie Zeile") reason = "kleine Schrift (vermutlich Absender)"
+                }
+            }
             if (COMPANY.containsMatchIn(lines[idx].text)) {
                 w = minOf(w, 0.2)
                 reason = "Firma/Behörde"
@@ -179,10 +221,11 @@ object AddressParser {
             )
         }
 
-        return candidates
+        val ranked = candidates
             .distinctBy { it.text.lowercase() }
             .sortedByDescending { it.weight }
             .take(MAX_CANDIDATES)
+        return ParsedAddress(ranked, hasStructure)
     }
 
     private enum class Kind { POSTAL, STREET, COUNTRY, HONORIFIC_ONLY, NAME, JUNK }

@@ -139,6 +139,8 @@ fun AppRoot() {
                         onAccept = viewModel::acceptSelected,
                         onSearch = { viewModel.openSearch() },
                         onUnknown = viewModel::markUnknown,
+                        onForceNow = viewModel::forceMatchNow,
+                        onCancel = viewModel::dismissSheet,
                         onOpenStack = { viewModel.go(Screen.STACK) },
                         onBack = viewModel::back
                     )

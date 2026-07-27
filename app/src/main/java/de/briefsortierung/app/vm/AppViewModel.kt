@@ -14,6 +14,7 @@ import de.briefsortierung.app.data.ResidentParser
 import de.briefsortierung.app.data.SpreadsheetReader
 import de.briefsortierung.app.data.StackSession
 import de.briefsortierung.app.match.MatchCandidate
+import de.briefsortierung.app.match.MatchResult
 import de.briefsortierung.app.match.MatchStabilizer
 import de.briefsortierung.app.match.Matcher
 import de.briefsortierung.app.match.OcrLine
@@ -39,6 +40,8 @@ data class CandidateSheet(
     val rawText: String,
     val readLine: String?,
     val fingerprint: String,
+    /** The confidence bar in force at the time; rows below it are shown dimmed. */
+    val threshold: Int = 0,
     /** True once the user has picked something other than the top match. */
     val userChanged: Boolean = false
 ) {
@@ -87,6 +90,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var index: ResidentIndex? = null
     private var matcher: Matcher? = null
     private var searchReturnScreen: Screen = Screen.SCAN
+
+    /**
+     * The most recent frame that actually read a name, kept so "Jetzt erkennen" can commit the
+     * current best guess without waiting for the stabiliser to see it a second time.
+     */
+    private var lastResult: MatchResult? = null
+
+    companion object {
+        /**
+         * A frame with no envelope structure (no postcode, street or honorific) must clear a
+         * much higher bar before it is allowed to buzz — otherwise a keyboard or a book page
+         * with a name-like word on it triggers a phantom match. "Jetzt erkennen" overrides this.
+         */
+        private const val UNSTRUCTURED_MIN_CONFIDENCE = 82
+    }
 
     init {
         viewModelScope.launch {
@@ -173,7 +191,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------- navigation
 
     fun go(screen: Screen) {
-        if (screen == Screen.SCAN) stabilizer.reset()
+        if (screen == Screen.SCAN) {
+            stabilizer.reset()
+            lastResult = null
+        }
         _state.value = _state.value.copy(screen = screen, sheet = null)
     }
 
@@ -181,6 +202,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         val stack = current.stack ?: newStack()
         stabilizer.reset()
+        lastResult = null
         _state.value = current.copy(
             screen = Screen.SCAN,
             stack = stack,
@@ -202,7 +224,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             Screen.HISTORY -> Screen.START
             Screen.DONE, Screen.START -> Screen.START
         }
-        if (target == Screen.SCAN) stabilizer.reset()
+        if (target == Screen.SCAN) {
+            stabilizer.reset()
+            lastResult = null
+        }
         _state.value = current.copy(screen = target, sheet = null, reviewMode = false)
     }
 
@@ -225,22 +250,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val activeMatcher = matcher ?: return
 
         val result = activeMatcher.match(lines, current.settings.includeMovedOut)
+        // Remember the latest real read so the user can force a decision on it.
+        if (result.fingerprint.isNotBlank()) lastResult = result
+
+        // Phantom-match guard: a frame that does not look like an envelope (no postcode, street
+        // or honorific) and only scores middlingly is almost certainly not a letter at all.
+        // Ignore it so nothing buzzes; the "Jetzt erkennen" button is there for the odd envelope
+        // the parser cannot see structure in.
+        val bestConfidence = result.best?.confidence ?: 0
+        if (!result.hasStructure && bestConfidence < UNSTRUCTURED_MIN_CONFIDENCE) return
+
         val event = stabilizer.offer(result, current.settings.matchThreshold, System.currentTimeMillis())
             ?: return
 
         when (event) {
             is ScanEvent.Matched -> {
-                // Anything below the threshold is not offered as a choice — the handoff is
-                // explicit that a low-confidence guess should send the user to manual search
-                // rather than tempt them into accepting it.
-                val usable = event.result.candidates
-                    .filter { it.confidence >= current.settings.matchThreshold }
-                if (usable.isEmpty()) {
-                    showSheet(event.result.candidates.take(0), event.result, current)
-                    feedback.noMatch(current.settings.vibrateOnMatch, current.settings.soundOnMatch)
-                } else {
-                    showSheet(usable, event.result, current)
+                val top = event.result.best
+                if (top != null && top.confidence >= current.settings.matchThreshold) {
+                    // The whole list is handed over. The rows below the threshold are not shown
+                    // at a glance, but the user can swipe the sheet up to reach them.
+                    showSheet(event.result.candidates, event.result, current)
                     feedback.matchFound(current.settings.vibrateOnMatch, current.settings.soundOnMatch)
+                } else {
+                    showSheet(emptyList(), event.result, current)
+                    feedback.noMatch(current.settings.vibrateOnMatch, current.settings.soundOnMatch)
                 }
             }
 
@@ -251,9 +284,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * "Jetzt erkennen" — commit the best guess from the latest frame immediately, without
+     * waiting for the stabiliser to confirm it across frames. Used when recognition is dragging
+     * because confidence is hovering just under the bar, or when a valid envelope has no
+     * structure the parser can anchor on.
+     */
+    fun forceMatchNow() {
+        val current = _state.value
+        if (current.screen != Screen.SCAN || current.sheet != null) return
+        val result = lastResult
+        if (result == null || result.candidates.isEmpty()) {
+            // Nothing readable has come through yet — show the miss panel so the user can reach
+            // for manual search rather than keep waiting on a blank frame.
+            val empty = result ?: MatchResult(emptyList(), null, "", "")
+            showSheet(emptyList(), empty, current)
+            feedback.noMatch(current.settings.vibrateOnMatch, current.settings.soundOnMatch)
+            return
+        }
+        val top = result.best
+        if (top != null && top.confidence >= current.settings.matchThreshold) {
+            showSheet(result.candidates, result, current)
+            feedback.matchFound(current.settings.vibrateOnMatch, current.settings.soundOnMatch)
+        } else {
+            // Below the bar, but the user asked for the best guess anyway, so still offer the
+            // rows rather than a bare miss — they can accept one or fall through to search.
+            showSheet(result.candidates, result, current)
+            feedback.noMatch(current.settings.vibrateOnMatch, current.settings.soundOnMatch)
+        }
+    }
+
     private fun showSheet(
         candidates: List<MatchCandidate>,
-        result: de.briefsortierung.app.match.MatchResult,
+        result: MatchResult,
         current: UiState
     ) {
         _state.value = current.copy(
@@ -262,7 +325,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 selectedIndex = 0,
                 rawText = result.rawText,
                 readLine = result.usedLine,
-                fingerprint = result.fingerprint
+                fingerprint = result.fingerprint,
+                threshold = current.settings.matchThreshold
             )
         )
     }
@@ -317,6 +381,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         val sheet = current.sheet ?: return
         stabilizer.handled(sheet.fingerprint, System.currentTimeMillis())
+        lastResult = null
         _state.value = current.copy(sheet = null)
     }
 
@@ -324,6 +389,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val current = _state.value
         val stack = (current.stack ?: newStack()).let { it.copy(letters = it.letters + letter) }
         stabilizer.handled(fingerprint, System.currentTimeMillis())
+        lastResult = null
         feedback.confirmed(current.settings.vibrateOnMatch)
         _state.value = current.copy(stack = stack, sheet = null)
         storage.saveStack(stack)
@@ -394,8 +460,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             ),
             sheet?.fingerprint.orEmpty()
         )
+        // Stay in text search: typing the next name is the whole point of this mode (bad light,
+        // a run of tricky envelopes). The back arrow is the way back to the camera.
         stabilizer.reset()
-        _state.value = _state.value.copy(screen = Screen.SCAN, searchTargetLetterId = null)
+        stayInSearchAfterAdd("${resident.displayName} → ${resident.room}")
+    }
+
+    /**
+     * After committing a letter from the search screen, clear the field and confirm quietly, so
+     * the intern can go straight into the next name without the camera reopening between each.
+     */
+    private fun stayInSearchAfterAdd(added: String) {
+        val letters = _state.value.stack?.letters?.size ?: 0
+        _state.value = _state.value.copy(
+            screen = Screen.SEARCH,
+            searchTargetLetterId = null,
+            searchQuery = "",
+            searchResults = emptyList(),
+            message = "$added · Stapel: $letters"
+        )
     }
 
     /**
@@ -432,7 +515,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             sheet?.fingerprint.orEmpty()
         )
         stabilizer.reset()
-        _state.value = _state.value.copy(screen = Screen.SCAN, searchTargetLetterId = null)
+        stayInSearchAfterAdd(name?.let { "„$it" + "“ (unbekannt)" } ?: "Unbekannt")
     }
 
     fun markLetterUnknown(letterId: String) {
@@ -515,6 +598,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun startNewStack() {
         val stack = newStack()
         stabilizer.reset()
+        lastResult = null
         _state.value = _state.value.copy(
             screen = Screen.SCAN,
             stack = stack,
