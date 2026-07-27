@@ -1,0 +1,15 @@
+# Normalise line endings so the repo is stable across macOS/Linux/Windows checkouts.
+* text=auto eol=lf
+
+# Shell/batch launchers must keep their platform's endings to stay runnable.
+gradlew        text eol=lf
+*.sh           text eol=lf
+gradlew.bat    text eol=crlf
+*.bat          text eol=crlf
+
+# Binaries — never touch these.
+*.jar   binary
+*.xlsx  binary
+*.png   binary
+*.jks   binary
+*.keystore binary

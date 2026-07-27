@@ -23,6 +23,78 @@ once, back it up, and never lose it (see the warning at the bottom).
 
 ---
 
+## First-time GitHub setup (the git part)
+
+Do this once to get the project onto GitHub. It assumes `git` is installed; the `gh` commands are
+optional shortcuts (install GitHub CLI from <https://cli.github.com>, or use the website where
+noted).
+
+### 1. Sign in
+
+```bash
+gh auth login        # follow the prompts: GitHub.com → HTTPS → login with a browser
+```
+
+No `gh`? Just make sure you have a GitHub account and are logged in on github.com.
+
+### 2. Create the repository on GitHub
+
+With the CLI, from inside the project folder:
+
+```bash
+cd path/to/letter_sorting
+gh repo create letter_sorting --public --source=. --remote=origin --description "Mail-sorting app for a refugee housing complex"
+```
+
+Prefer the website? Go to <https://github.com/new>, name it `letter_sorting`, choose **Public**
+(or Private), and **do not** let it add a README/.gitignore/license — this repo already has them.
+Then connect your local copy to it:
+
+```bash
+git remote add origin https://github.com/<YOUR_GH_USER>/letter_sorting.git
+```
+
+### 3. Use `main` as the default branch and push
+
+This project was initialised on `master`; GitHub's convention is `main`. Rename once and push:
+
+```bash
+git branch -M main
+git push -u origin main
+```
+
+That uploads all the code and history. From now on, `git push` alone publishes new commits.
+
+### 4. Add the signing secrets
+
+Follow **Create the signing key** and **Add the four GitHub secrets** below. Without those four
+secrets the release workflow will fail at the signing step.
+
+### 5. Cut the first release
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+Watch it build under the repo's **Actions** tab. When it finishes, the signed APK is on the
+**Releases** page — that's the URL the social workers' Obtainium points at.
+
+### Everyday git, from here on
+
+```bash
+# make your code changes, then:
+git add -A
+git commit -m "Fix: …"
+git push
+
+# when you want those changes on people's phones, release them:
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+---
+
 ## One-time setup (you, once)
 
 ### 1. Create the signing key

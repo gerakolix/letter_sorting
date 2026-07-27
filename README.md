@@ -251,3 +251,16 @@ is a `when` over an enum in the same state the letters live in).
   `floor.number`, the setting is informational only and nothing breaks.
 - **Multiple buildings** would need a column for the building and a filter in the settings; the
   matcher would not change.
+
+## License
+
+Copyright (C) 2026 The Briefsortierung authors.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+**GNU General Public License, version 3**, as published by the Free Software Foundation. It is
+distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the full text in
+[LICENSE](LICENSE), or <https://www.gnu.org/licenses/gpl-3.0.html>.
+
+The example resident list (`bewohner_beispiel.xlsx`) is fictional sample data, provided only to
+show the expected spreadsheet format.

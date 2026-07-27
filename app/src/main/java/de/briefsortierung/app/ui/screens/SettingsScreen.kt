@@ -17,10 +17,13 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import android.os.Build
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,6 +51,22 @@ fun SettingsScreen(
     onReplaceList: () -> Unit,
     onBack: () -> Unit
 ) {
+    // The installed version, read straight from the package so it always matches the APK the
+    // social worker is actually running. Shown at the bottom of settings so it can be read out
+    // when reporting a problem.
+    val context = LocalContext.current
+    val versionLabel = remember {
+        runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION") info.versionCode.toLong()
+            }
+            "Version ${info.versionName} ($code)"
+        }.getOrDefault("")
+    }
+
     Column(modifier = Modifier.fillMaxSize().background(Tokens.Surface)) {
         ScreenHeader(title = "Einstellungen", onBack = onBack)
 
@@ -157,14 +176,30 @@ fun SettingsScreen(
             Spacer(Modifier.height(12.dp))
         }
 
-        Text(
-            text = "Alle Namen und Raumnummern bleiben auf diesem Gerät. Die App hat keine " +
-                "Internet-Berechtigung und kann nichts senden.",
-            modifier = Modifier.padding(20.dp),
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
-            color = Tokens.OnSurfaceVariant
-        )
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text(
+                text = "Alle Namen und Raumnummern bleiben auf diesem Gerät. Die App hat keine " +
+                    "Internet-Berechtigung und kann nichts senden.",
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = Tokens.OnSurfaceVariant
+            )
+            if (versionLabel.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = versionLabel,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = Tokens.OnSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Freie Software unter der GPLv3.",
+                fontSize = 12.sp,
+                color = Tokens.OnSurfaceVariant
+            )
+        }
     }
 }
 
