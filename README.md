@@ -34,8 +34,13 @@ and signs a release APK in GitHub Actions, publishes it as a GitHub Release, and
 [Obtainium](https://github.com/ImranR98/Obtainium) on each phone offers the update with one tap.
 The letter app keeps its no-internet guarantee; the separate updater app does the network.
 
-The full playbook — creating the signing key, the four CI secrets, cutting a release, and the
-five-minute per-phone onboarding sheet — is in **[DISTRIBUTION.md](DISTRIBUTION.md)**.
+Development happens on a `dev` branch, which builds a separate **Briefsortierung DEV** app
+(installs alongside the real one) to a rolling prerelease for the test phone; promoting is a
+fast-forward merge to `main` plus a version tag.
+
+The full playbook — creating the signing key, the four CI secrets, the dev/main branch workflow,
+cutting a release, and the five-minute per-phone onboarding sheet — is in
+**[DISTRIBUTION.md](DISTRIBUTION.md)**.
 
 ## The resident list
 

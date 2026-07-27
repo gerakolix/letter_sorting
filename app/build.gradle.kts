@@ -57,6 +57,15 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
         }
+        // The test channel. `.dev` on the applicationId makes it a separate install, so a test
+        // phone can carry the dev build alongside the real one without either touching the
+        // other's data. It is signed with the same release key so Obtainium can update it, and
+        // carries its own launcher label ("Briefsortierung DEV") from the src/dev source set.
+        create("dev") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+        }
     }
 
     compileOptions {

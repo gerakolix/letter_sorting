@@ -82,16 +82,77 @@ Watch it build under the repo's **Actions** tab. When it finishes, the signed AP
 
 ### Everyday git, from here on
 
-```bash
-# make your code changes, then:
-git add -A
-git commit -m "Fix: …"
-git push
+See the **Development workflow** below — you test on the `dev` branch first, then promote to
+`main` and release.
 
-# when you want those changes on people's phones, release them:
-git tag v1.0.1
-git push origin v1.0.1
+---
+
+## Development workflow (dev branch + test phone)
+
+Two branches, two channels:
+
+| Branch | Builds | Where it lands | Who sees it |
+|---|---|---|---|
+| `dev`  | **Dev build** workflow → rolling *prerelease* | app **Briefsortierung DEV** (`…app.dev`) | your test phone |
+| `main` | **Release APK** workflow → normal release (on a `v*` tag) | app **Briefsortierung** | the social workers |
+
+The dev app has a different application ID and its own label, so it installs **alongside** the
+real app on your test phone — you can have both, and testing never disturbs a production install.
+Both are signed with the same key, so both update in place.
+
+### One-time: set up the dev app on your test phone
+
+You already have (or will add) the **stable** app in Obtainium as described in *Onboarding a
+phone*. Add the dev app as a **second** Obtainium entry:
+
+1. Obtainium → **Add App** → URL `https://github.com/gerakolix/letter_sorting`.
+2. Before adding, open the app's settings in Obtainium and turn on:
+   - **Include prereleases** — so it picks up dev builds.
+   - **Filter APKs by regular expression**: `dev` — so this entry only ever grabs the DEV APK,
+     never a stable release.
+3. **Add**, then **Install**. It appears as **Briefsortierung DEV**, separate from the real app.
+
+(The stable entry needs no prerelease toggle; to be safe you can give it the APK filter
+`v[0-9]` so it only ever picks stable releases.)
+
+### Day to day
+
+```bash
+# once, to create the dev branch (see below); afterwards just:
+git switch dev
+# ...make changes...
+git add -A
+git commit -m "Try: …"
+git push
 ```
+
+Every push to `dev` builds a signed DEV APK and publishes it as the rolling prerelease. On the
+test phone, open Obtainium, pull to refresh, and tap **Update** on *Briefsortierung DEV*. Only
+the newest dev build is kept; older ones are pruned automatically.
+
+### Promote to production and release
+
+When a change has tested well on the phone:
+
+```bash
+git switch main
+git merge --ff-only dev      # bring the tested commits onto main
+git push
+git tag v1.2.3               # pick the next version
+git push origin v1.2.3       # → Release APK workflow → the social workers' update
+```
+
+If `--ff-only` refuses (main moved on independently), use `git merge dev` instead and resolve as
+usual. The version number is yours to choose; keep each part below 100 (see *Cutting a release*).
+
+### Creating the dev branch (once)
+
+```bash
+git switch -c dev
+git push -u origin dev
+```
+
+That first push already produces a dev build you can install to check the pipeline end to end.
 
 ---
 

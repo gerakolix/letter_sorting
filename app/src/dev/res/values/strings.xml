@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Overrides the launcher label for the `dev` build type only, so the test build shows up as a
+  clearly separate app on the phone and can't be confused with the production one.
+-->
+<resources>
+    <string name="app_name">Briefsortierung DEV</string>
+</resources>
