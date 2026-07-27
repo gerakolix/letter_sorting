@@ -1,0 +1,219 @@
+package de.briefsortierung.app.match
+
+/**
+ * A single line of text as returned by the OCR engine, with just enough geometry to tell
+ * the sender block (usually small and near the top) from the recipient block (lower, larger).
+ * Coordinates are in image pixels; pass zeros if geometry is unavailable and the parser will
+ * fall back to purely textual heuristics.
+ */
+data class OcrLine(
+    val text: String,
+    val top: Float = 0f,
+    val bottom: Float = 0f,
+    val left: Float = 0f,
+    val height: Float = 0f
+)
+
+/**
+ * A line the parser believes could carry a person's name, with a weight expressing how
+ * confident it is about that. Weight is a mild nudge on the final score, not a gate — a
+ * perfect name match on an unlikely line still beats a poor match on a likely one.
+ */
+data class NameLine(
+    val text: String,
+    val weight: Double,
+    val reason: String,
+    /** True when the line was introduced by "Familie"/"Fam." — a missing given name is expected. */
+    val familyHint: Boolean = false
+)
+
+/**
+ * Pulls the plausible recipient-name lines out of a raw OCR block.
+ *
+ * An envelope contains far more text than the name: sender, street, postcode, country,
+ * franking marks, sometimes an advertising slogan. Feeding all of it to the matcher wastes
+ * time and invites false hits (a street called "Müllerweg" would happily match a resident
+ * named Müller). So we first decide *which lines could be a name at all*, using the rigid
+ * structure of a German address block:
+ *
+ *     Herrn                <- honorific, the name follows
+ *     Max Müller           <- name
+ *     Ahornweg 14          <- street + house number
+ *     50667 Köln           <- postcode + city
+ *
+ * Anchoring on the postcode line and walking upwards is far more reliable than trying to
+ * recognise a name directly, because postcodes have a shape that nothing else on the
+ * envelope shares.
+ */
+object AddressParser {
+
+    private val POSTAL = Regex("""^(?:[A-Z]{1,3}\s?-\s?)?\d{4,5}\s+\p{L}[\p{L}\s.\-/()]{1,40}$""")
+    private val ONLY_DIGITS_ISH = Regex("""^[\d\s.,\-/|]+$""")
+    private val HOUSE_NUMBER = Regex("""\d+\s*[a-zA-Z]?\s*$""")
+
+    private val STREET_WORD = Regex(
+        """(stra(ss|ß)e|str\.|weg|platz|allee|gasse|ring|damm|ufer|pfad|chaussee|steig|kamp|garten|park|feld|zeile|winkel|bogen|graben|markt)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val HONORIFIC = Regex(
+        """^(?:an\s+)?(herrn|herr|frau|fam\.|familie|z\.?\s?hd\.?|z\.?\s?h\.?|c/o|mr\.?|mrs\.?|ms\.?|dr\.?|prof\.?|dipl\.[-\s]?\w+\.?)\s*""",
+        RegexOption.IGNORE_CASE
+    )
+    private val FAMILY = Regex("""^(?:an\s+)?(fam\.|familie)\b""", RegexOption.IGNORE_CASE)
+    private val HONORIFIC_ONLY = Regex(
+        """^(?:an\s+)?(herrn|herr|frau|fam\.|familie|z\.?\s?hd\.?|an)\.?$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val COMPANY = Regex(
+        """\b(gmbh|mbh|ag|kg|ohg|ug|se|inc|ltd|e\.?\s?v\.?|stadt|amt|bank|versicherung|sparkasse|krankenkasse|krankenversicherung|jobcenter|agentur|verwaltung|landkreis|landrat|finanzamt|bundesagentur|telekom|vodafone|dhl|dpd|hermes|ups|gls|deutsche\s+post|rundfunk)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val COUNTRY = setOf(
+        "deutschland", "germany", "allemagne", "brd", "österreich", "osterreich",
+        "austria", "schweiz", "switzerland", "suisse"
+    )
+
+    private val NOISE = Regex("""(@|https?://|www\.|€|\bwww\b)""", RegexOption.IGNORE_CASE)
+
+    private const val MAX_CANDIDATES = 6
+
+    fun nameLines(rawLines: List<OcrLine>): List<NameLine> {
+        val lines = rawLines
+            .map { it.copy(text = it.text.trim().replace(Regex("\\s+"), " ")) }
+            .filter { it.text.length >= 2 }
+        if (lines.isEmpty()) return emptyList()
+
+        val kinds = lines.map { classify(it.text) }
+
+        // The recipient block sits lower than the sender block. When geometry is available we
+        // pick the lowest postcode line; otherwise the last one in reading order.
+        val postalIndices = kinds.indices.filter { kinds[it] == Kind.POSTAL }
+        val anchor = postalIndices.maxByOrNull { lines[it].top.takeIf { t -> t > 0f } ?: it.toFloat() }
+
+        val weights = DoubleArray(lines.size) { -1.0 }
+        val reasons = arrayOfNulls<String>(lines.size)
+
+        if (anchor != null) {
+            // Walk upwards from the postcode: country lines are skipped, then the street,
+            // then the name. Some envelopes omit the street, so the line directly above the
+            // postcode is treated as a name too.
+            var i = anchor - 1
+            while (i >= 0 && kinds[i] == Kind.COUNTRY) i--
+
+            var streetSeen = false
+            if (i >= 0 && kinds[i] == Kind.STREET) {
+                streetSeen = true
+                i--
+            }
+            var assigned = 0
+            while (i >= 0 && assigned < 3) {
+                when (kinds[i]) {
+                    Kind.NAME -> {
+                        weights[i] = if (assigned == 0) (if (streetSeen) 1.0 else 0.95) else 0.85 - assigned * 0.1
+                        reasons[i] = if (streetSeen) "über Straße/PLZ" else "über PLZ"
+                        assigned++
+                    }
+                    Kind.HONORIFIC_ONLY -> {
+                        // "Herrn" on its own line: whatever follows it is almost certainly the name.
+                        val below = i + 1
+                        if (below < lines.size && kinds[below] == Kind.NAME) {
+                            weights[below] = 1.0
+                            reasons[below] = "nach Anrede"
+                        }
+                        i--
+                        continue
+                    }
+                    else -> break
+                }
+                i--
+            }
+        }
+
+        // Everything else that could be a name gets a base weight, discounted if it looks like
+        // a sender (high on the envelope) or an institution.
+        val maxTop = lines.maxOf { it.top }
+        val hasGeometry = maxTop > 0f
+        for (idx in lines.indices) {
+            if (weights[idx] >= 0) continue
+            if (kinds[idx] != Kind.NAME) continue
+            var w = 0.55
+            var reason = "freie Zeile"
+            if (hasGeometry && lines[idx].top < maxTop * 0.3f) {
+                w = 0.35
+                reason = "oben (vermutlich Absender)"
+            }
+            if (COMPANY.containsMatchIn(lines[idx].text)) {
+                w = minOf(w, 0.2)
+                reason = "Firma/Behörde"
+            }
+            weights[idx] = w
+            reasons[idx] = reason
+        }
+
+        val candidates = ArrayList<NameLine>()
+        for (idx in lines.indices) {
+            if (weights[idx] < 0) continue
+            val raw = lines[idx].text
+            val family = FAMILY.containsMatchIn(raw)
+            val stripped = HONORIFIC.replace(raw, "").trim()
+            val text = if (stripped.length >= 2) stripped else raw
+            if (!looksLikeName(text)) continue
+            candidates.add(NameLine(text, weights[idx], reasons[idx] ?: "", family))
+        }
+
+        // A name split across two lines ("Max" / "Müller") is common on window envelopes,
+        // so offer the joined pair as an extra candidate.
+        for (idx in 0 until lines.size - 1) {
+            if (weights[idx] < 0 || weights[idx + 1] < 0) continue
+            if (kinds[idx] != Kind.NAME || kinds[idx + 1] != Kind.NAME) continue
+            val a = HONORIFIC.replace(lines[idx].text, "").trim()
+            val b = lines[idx + 1].text.trim()
+            if (a.isBlank() || b.isBlank()) continue
+            val joined = "$a $b"
+            if (!looksLikeName(joined)) continue
+            candidates.add(
+                NameLine(joined, minOf(weights[idx], weights[idx + 1]) * 0.95, "zwei Zeilen")
+            )
+        }
+
+        return candidates
+            .distinctBy { it.text.lowercase() }
+            .sortedByDescending { it.weight }
+            .take(MAX_CANDIDATES)
+    }
+
+    private enum class Kind { POSTAL, STREET, COUNTRY, HONORIFIC_ONLY, NAME, JUNK }
+
+    private fun classify(text: String): Kind {
+        val lower = text.lowercase()
+        if (NOISE.containsMatchIn(text)) return Kind.JUNK
+        if (lower in COUNTRY) return Kind.COUNTRY
+        if (POSTAL.matches(text)) return Kind.POSTAL
+        if (ONLY_DIGITS_ISH.matches(text)) return Kind.JUNK
+        if (HONORIFIC_ONLY.matches(text)) return Kind.HONORIFIC_ONLY
+        if (lower.contains("postfach")) return Kind.JUNK
+
+        val hasDigit = text.any { it.isDigit() }
+        if (hasDigit && (STREET_WORD.containsMatchIn(lower) || HOUSE_NUMBER.containsMatchIn(text))) {
+            return Kind.STREET
+        }
+        // A line that is mostly digits or symbols is franking, a customer number, a barcode.
+        val letters = text.count { it.isLetter() }
+        if (letters < 2 || letters < text.length * 0.5) return Kind.JUNK
+
+        return if (looksLikeName(HONORIFIC.replace(text, "").trim())) Kind.NAME else Kind.JUNK
+    }
+
+    private fun looksLikeName(text: String): Boolean {
+        val t = text.trim()
+        if (t.length < 2) return false
+        if (t.any { it.isDigit() }) return false
+        val tokens = t.split(Regex("[\\s,.]+")).filter { it.isNotBlank() }
+        if (tokens.isEmpty() || tokens.size > 5) return false
+        // At least one token long enough to carry information — "M. K." alone is not enough.
+        return tokens.any { it.trim('-', '\'').length >= 3 }
+    }
+}

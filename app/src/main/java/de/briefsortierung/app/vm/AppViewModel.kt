@@ -1,0 +1,567 @@
+package de.briefsortierung.app.vm
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import de.briefsortierung.app.data.AppSettings
+import de.briefsortierung.app.data.AppStorage
+import de.briefsortierung.app.data.HistoryEntry
+import de.briefsortierung.app.data.LetterRecord
+import de.briefsortierung.app.data.LetterStatus
+import de.briefsortierung.app.data.ListMeta
+import de.briefsortierung.app.data.ResidentParser
+import de.briefsortierung.app.data.SpreadsheetReader
+import de.briefsortierung.app.data.StackSession
+import de.briefsortierung.app.match.MatchCandidate
+import de.briefsortierung.app.match.MatchStabilizer
+import de.briefsortierung.app.match.Matcher
+import de.briefsortierung.app.match.OcrLine
+import de.briefsortierung.app.match.QuickSearch
+import de.briefsortierung.app.match.Resident
+import de.briefsortierung.app.match.ResidentIndex
+import de.briefsortierung.app.match.ScanEvent
+import de.briefsortierung.app.match.SearchHit
+import de.briefsortierung.app.scan.Feedback
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class Screen { START, SCAN, STACK, SEARCH, LABEL, DONE, SETTINGS, HISTORY }
+
+/** The bottom sheet on the scan screen: up to three candidates with one of them selected. */
+data class CandidateSheet(
+    val candidates: List<MatchCandidate>,
+    val selectedIndex: Int,
+    val rawText: String,
+    val readLine: String?,
+    val fingerprint: String,
+    /** True once the user has picked something other than the top match. */
+    val userChanged: Boolean = false
+) {
+    val selected: MatchCandidate? get() = candidates.getOrNull(selectedIndex)
+    val isEmpty: Boolean get() = candidates.isEmpty()
+}
+
+data class UiState(
+    val screen: Screen = Screen.START,
+    val settings: AppSettings = AppSettings(),
+    val listMeta: ListMeta? = null,
+    val residentCount: Int = 0,
+    val preview: List<Resident> = emptyList(),
+    val stack: StackSession? = null,
+    val reviewMode: Boolean = false,
+    val sheet: CandidateSheet? = null,
+    val searchQuery: String = "",
+    val searchResults: List<SearchHit> = emptyList(),
+    /** Set when the search screen was opened to fix an existing letter rather than a new one. */
+    val searchTargetLetterId: String? = null,
+    val labelIndex: Int = 0,
+    val labelListMode: Boolean = false,
+    val history: List<HistoryEntry> = emptyList(),
+    val finished: StackSession? = null,
+    val busy: Boolean = false,
+    val message: String? = null
+) {
+    val hasList: Boolean get() = residentCount > 0
+    val labelQueue: List<LetterRecord> get() = stack?.labellingOrder.orEmpty()
+    val currentLabel: LetterRecord? get() = labelQueue.getOrNull(labelIndex)
+}
+
+/**
+ * Holds the whole app state. Small enough to be one class, and keeping it that way means the
+ * scan loop, the stack and the labelling pointer cannot drift out of sync with each other.
+ */
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val storage = AppStorage(application)
+    private val feedback = Feedback(application)
+    private val stabilizer = MatchStabilizer()
+
+    private val _state = MutableStateFlow(UiState())
+    val state: StateFlow<UiState> = _state.asStateFlow()
+
+    private var index: ResidentIndex? = null
+    private var matcher: Matcher? = null
+    private var searchReturnScreen: Screen = Screen.SCAN
+
+    init {
+        viewModelScope.launch {
+            val settings = storage.loadSettings()
+            val meta = storage.loadListMeta()
+            val history = storage.loadHistory()
+            val stack = storage.loadStack()
+
+            _state.value = _state.value.copy(
+                settings = settings,
+                listMeta = meta,
+                history = history,
+                stack = stack,
+                labelIndex = firstUnlabeled(stack)
+            )
+            if (meta != null) loadResidentsFromDisk(meta)
+        }
+    }
+
+    override fun onCleared() {
+        feedback.release()
+        super.onCleared()
+    }
+
+    // ---------------------------------------------------------------- resident list
+
+    fun importList(uri: Uri) {
+        viewModelScope.launch {
+            _state.value = _state.value.copy(busy = true, message = null)
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val name = storage.importResidentFile(uri)
+                    val rows = SpreadsheetReader.read(storage.residentSourceFile, name)
+                    val parsed = ResidentParser.parse(rows)
+                    Triple(name, parsed, ResidentIndex(parsed.residents))
+                }
+            }
+
+            result.onSuccess { (name, parsed, newIndex) ->
+                val meta = ListMeta(
+                    fileName = name,
+                    importedAt = System.currentTimeMillis(),
+                    personCount = parsed.residents.size,
+                    issues = parsed.issues
+                )
+                storage.saveListMeta(meta)
+                index = newIndex
+                matcher = Matcher(newIndex)
+                _state.value = _state.value.copy(
+                    busy = false,
+                    listMeta = meta,
+                    residentCount = parsed.residents.size,
+                    preview = parsed.residents.take(4),
+                    message = if (parsed.residents.isEmpty()) {
+                        parsed.issues.firstOrNull() ?: "Die Datei enthielt keine Bewohner."
+                    } else null
+                )
+            }.onFailure { error ->
+                _state.value = _state.value.copy(
+                    busy = false,
+                    message = error.message ?: "Die Datei konnte nicht gelesen werden."
+                )
+            }
+        }
+    }
+
+    private suspend fun loadResidentsFromDisk(meta: ListMeta) {
+        val parsed = withContext(Dispatchers.IO) {
+            runCatching {
+                val rows = SpreadsheetReader.read(storage.residentSourceFile, meta.fileName)
+                val result = ResidentParser.parse(rows)
+                result to ResidentIndex(result.residents)
+            }.getOrNull()
+        } ?: return
+
+        index = parsed.second
+        matcher = Matcher(parsed.second)
+        _state.value = _state.value.copy(
+            residentCount = parsed.first.residents.size,
+            preview = parsed.first.residents.take(4)
+        )
+    }
+
+    // ---------------------------------------------------------------- navigation
+
+    fun go(screen: Screen) {
+        if (screen == Screen.SCAN) stabilizer.reset()
+        _state.value = _state.value.copy(screen = screen, sheet = null)
+    }
+
+    fun startScanning() {
+        val current = _state.value
+        val stack = current.stack ?: newStack()
+        stabilizer.reset()
+        _state.value = current.copy(
+            screen = Screen.SCAN,
+            stack = stack,
+            reviewMode = false,
+            sheet = null,
+            finished = null
+        )
+        storage.saveStack(stack)
+    }
+
+    fun back() {
+        val current = _state.value
+        val target = when (current.screen) {
+            Screen.SCAN -> if (current.stack?.letters.isNullOrEmpty()) Screen.START else Screen.STACK
+            Screen.STACK -> if (current.reviewMode) Screen.DONE else Screen.SCAN
+            Screen.SEARCH -> searchReturnScreen
+            Screen.LABEL -> Screen.STACK
+            Screen.SETTINGS -> if (current.stack == null) Screen.START else Screen.SCAN
+            Screen.HISTORY -> Screen.START
+            Screen.DONE, Screen.START -> Screen.START
+        }
+        if (target == Screen.SCAN) stabilizer.reset()
+        _state.value = current.copy(screen = target, sheet = null, reviewMode = false)
+    }
+
+    fun dismissMessage() {
+        _state.value = _state.value.copy(message = null)
+    }
+
+    // ---------------------------------------------------------------- scanning
+
+    /**
+     * Called from the camera analyser for every recognised frame. Runs off the main thread.
+     *
+     * Frames are ignored entirely while a candidate sheet is on screen: the user is deciding,
+     * and shuffling the list under their thumb would be worse than missing a frame. The camera
+     * itself keeps running so the next envelope can be presented immediately after the tap.
+     */
+    fun onFrame(lines: List<OcrLine>) {
+        val current = _state.value
+        if (current.screen != Screen.SCAN || current.sheet != null || current.busy) return
+        val activeMatcher = matcher ?: return
+
+        val result = activeMatcher.match(lines, current.settings.includeMovedOut)
+        val event = stabilizer.offer(result, current.settings.matchThreshold, System.currentTimeMillis())
+            ?: return
+
+        when (event) {
+            is ScanEvent.Matched -> {
+                // Anything below the threshold is not offered as a choice — the handoff is
+                // explicit that a low-confidence guess should send the user to manual search
+                // rather than tempt them into accepting it.
+                val usable = event.result.candidates
+                    .filter { it.confidence >= current.settings.matchThreshold }
+                if (usable.isEmpty()) {
+                    showSheet(event.result.candidates.take(0), event.result, current)
+                    feedback.noMatch(current.settings.vibrateOnMatch, current.settings.soundOnMatch)
+                } else {
+                    showSheet(usable, event.result, current)
+                    feedback.matchFound(current.settings.vibrateOnMatch, current.settings.soundOnMatch)
+                }
+            }
+
+            is ScanEvent.NoMatch -> {
+                showSheet(emptyList(), event.result, current)
+                feedback.noMatch(current.settings.vibrateOnMatch, current.settings.soundOnMatch)
+            }
+        }
+    }
+
+    private fun showSheet(
+        candidates: List<MatchCandidate>,
+        result: de.briefsortierung.app.match.MatchResult,
+        current: UiState
+    ) {
+        _state.value = current.copy(
+            sheet = CandidateSheet(
+                candidates = candidates,
+                selectedIndex = 0,
+                rawText = result.rawText,
+                readLine = result.usedLine,
+                fingerprint = result.fingerprint
+            )
+        )
+    }
+
+    fun selectCandidate(position: Int) {
+        val current = _state.value
+        val sheet = current.sheet ?: return
+        if (position !in sheet.candidates.indices) return
+        _state.value = current.copy(
+            sheet = sheet.copy(selectedIndex = position, userChanged = position != 0)
+        )
+    }
+
+    /** Commits the selected candidate and returns the camera to scanning. */
+    fun acceptSelected() {
+        val current = _state.value
+        val sheet = current.sheet ?: return
+        val candidate = sheet.selected ?: return
+
+        addLetter(
+            LetterRecord(
+                id = newLetterId(),
+                scannedAt = System.currentTimeMillis(),
+                ocrText = sheet.readLine ?: sheet.rawText,
+                residentIds = candidate.residentIds,
+                personName = candidate.displayName,
+                room = candidate.room,
+                confidence = candidate.confidence,
+                status = if (sheet.userChanged) LetterStatus.MANUAL else LetterStatus.MATCHED,
+                manuallyCorrected = sheet.userChanged
+            ),
+            sheet.fingerprint
+        )
+    }
+
+    /** "Unbekannt": park the letter without a room and carry on. */
+    fun markUnknown() {
+        val current = _state.value
+        val sheet = current.sheet
+        addLetter(
+            LetterRecord(
+                id = newLetterId(),
+                scannedAt = System.currentTimeMillis(),
+                ocrText = sheet?.readLine ?: sheet?.rawText.orEmpty(),
+                status = LetterStatus.UNKNOWN
+            ),
+            sheet?.fingerprint.orEmpty()
+        )
+    }
+
+    fun dismissSheet() {
+        val current = _state.value
+        val sheet = current.sheet ?: return
+        stabilizer.handled(sheet.fingerprint, System.currentTimeMillis())
+        _state.value = current.copy(sheet = null)
+    }
+
+    private fun addLetter(letter: LetterRecord, fingerprint: String) {
+        val current = _state.value
+        val stack = (current.stack ?: newStack()).let { it.copy(letters = it.letters + letter) }
+        stabilizer.handled(fingerprint, System.currentTimeMillis())
+        feedback.confirmed(current.settings.vibrateOnMatch)
+        _state.value = current.copy(stack = stack, sheet = null)
+        storage.saveStack(stack)
+    }
+
+    // ---------------------------------------------------------------- stack editing
+
+    fun deleteLetter(id: String) {
+        val current = _state.value
+        val stack = current.stack ?: return
+        val updated = stack.copy(letters = stack.letters.filterNot { it.id == id })
+        _state.value = current.copy(stack = updated, labelIndex = firstUnlabeled(updated))
+        storage.saveStack(updated)
+    }
+
+    fun openSearch(letterId: String? = null) {
+        val current = _state.value
+        searchReturnScreen = current.screen
+        _state.value = current.copy(
+            screen = Screen.SEARCH,
+            searchTargetLetterId = letterId,
+            searchQuery = "",
+            searchResults = emptyList()
+        )
+    }
+
+    fun onSearchQuery(query: String) {
+        val current = _state.value
+        val activeIndex = index
+        val results = if (activeIndex == null || query.isBlank()) {
+            emptyList()
+        } else {
+            QuickSearch.search(query, activeIndex, current.settings.includeMovedOut)
+        }
+        _state.value = current.copy(searchQuery = query, searchResults = results)
+    }
+
+    fun pickSearchResult(resident: Resident) {
+        val current = _state.value
+        val targetId = current.searchTargetLetterId
+
+        if (targetId != null) {
+            updateLetter(targetId) {
+                it.copy(
+                    residentIds = listOf(resident.id),
+                    personName = resident.displayName,
+                    room = resident.room,
+                    status = LetterStatus.MANUAL,
+                    manuallyCorrected = true
+                )
+            }
+            _state.value = _state.value.copy(screen = searchReturnScreen, searchTargetLetterId = null)
+            return
+        }
+
+        val sheet = current.sheet
+        addLetter(
+            LetterRecord(
+                id = newLetterId(),
+                scannedAt = System.currentTimeMillis(),
+                ocrText = sheet?.readLine ?: sheet?.rawText.orEmpty(),
+                residentIds = listOf(resident.id),
+                personName = resident.displayName,
+                room = resident.room,
+                confidence = 100,
+                status = LetterStatus.MANUAL,
+                manuallyCorrected = true
+            ),
+            sheet?.fingerprint.orEmpty()
+        )
+        stabilizer.reset()
+        _state.value = _state.value.copy(screen = Screen.SCAN, searchTargetLetterId = null)
+    }
+
+    /**
+     * Records a name that is not in the list at all, so an unresolved letter is at least
+     * identifiable afterwards. A blank name simply marks the letter unknown.
+     */
+    fun acceptFreeText(rawName: String) {
+        val current = _state.value
+        val name = rawName.trim().takeIf { it.isNotBlank() }
+        val targetId = current.searchTargetLetterId
+        if (targetId != null) {
+            updateLetter(targetId) {
+                it.copy(
+                    personName = name,
+                    residentIds = emptyList(),
+                    status = LetterStatus.UNKNOWN,
+                    room = null,
+                    manuallyCorrected = true
+                )
+            }
+            _state.value = _state.value.copy(screen = searchReturnScreen, searchTargetLetterId = null)
+            return
+        }
+        val sheet = current.sheet
+        addLetter(
+            LetterRecord(
+                id = newLetterId(),
+                scannedAt = System.currentTimeMillis(),
+                ocrText = sheet?.readLine ?: sheet?.rawText.orEmpty(),
+                personName = name,
+                status = LetterStatus.UNKNOWN,
+                manuallyCorrected = true
+            ),
+            sheet?.fingerprint.orEmpty()
+        )
+        stabilizer.reset()
+        _state.value = _state.value.copy(screen = Screen.SCAN, searchTargetLetterId = null)
+    }
+
+    fun markLetterUnknown(letterId: String) {
+        updateLetter(letterId) {
+            it.copy(residentIds = emptyList(), room = null, status = LetterStatus.UNKNOWN)
+        }
+    }
+
+    private fun updateLetter(id: String, transform: (LetterRecord) -> LetterRecord) {
+        val current = _state.value
+        val stack = current.stack ?: return
+        val updated = stack.copy(
+            letters = stack.letters.map { if (it.id == id) transform(it) else it }
+        )
+        _state.value = current.copy(stack = updated, labelIndex = firstUnlabeled(updated))
+        storage.saveStack(updated)
+    }
+
+    // ---------------------------------------------------------------- labelling
+
+    fun startLabelling() {
+        val current = _state.value
+        val stack = current.stack ?: return
+        _state.value = current.copy(
+            screen = Screen.LABEL,
+            labelIndex = firstUnlabeled(stack)
+        )
+    }
+
+    fun toggleLabelListMode() {
+        _state.value = _state.value.copy(labelListMode = !_state.value.labelListMode)
+    }
+
+    /** Marks the letter currently shown as written and moves to the next one in the pile. */
+    fun markLabelled() {
+        val current = _state.value
+        val letter = current.currentLabel ?: return
+        setLabelled(letter.id, true)
+    }
+
+    fun setLabelled(letterId: String, labelled: Boolean) {
+        val current = _state.value
+        val stack = current.stack ?: return
+        val updated = stack.copy(
+            letters = stack.letters.map { if (it.id == letterId) it.copy(labeled = labelled) else it }
+        )
+        val nextIndex = firstUnlabeled(updated)
+        storage.saveStack(updated)
+
+        if (updated.letters.all { it.labeled }) {
+            finishStack(updated)
+        } else {
+            _state.value = current.copy(stack = updated, labelIndex = nextIndex)
+        }
+    }
+
+    private fun finishStack(stack: StackSession) {
+        val finished = stack.copy(finishedAt = System.currentTimeMillis())
+        storage.appendHistory(
+            HistoryEntry(
+                id = finished.id,
+                startedAt = finished.startedAt,
+                finishedAt = finished.finishedAt ?: System.currentTimeMillis(),
+                letterCount = finished.letters.size,
+                resolvedCount = finished.resolvedCount,
+                openCount = finished.openCount,
+                rooms = finished.letters.mapNotNull { it.room }.distinct()
+            )
+        )
+        storage.saveStack(null)
+        _state.value = _state.value.copy(
+            screen = Screen.DONE,
+            stack = null,
+            finished = finished,
+            labelIndex = 0,
+            history = storage.loadHistory()
+        )
+    }
+
+    fun startNewStack() {
+        val stack = newStack()
+        stabilizer.reset()
+        _state.value = _state.value.copy(
+            screen = Screen.SCAN,
+            stack = stack,
+            finished = null,
+            sheet = null,
+            labelIndex = 0,
+            reviewMode = false
+        )
+        storage.saveStack(stack)
+    }
+
+    fun reviewFinishedStack() {
+        val finished = _state.value.finished ?: return
+        _state.value = _state.value.copy(screen = Screen.STACK, stack = finished, reviewMode = true)
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings) {
+        val updated = transform(_state.value.settings)
+        storage.saveSettings(updated)
+        _state.value = _state.value.copy(settings = updated)
+    }
+
+    fun clearHistory() {
+        storage.clearHistory()
+        _state.value = _state.value.copy(history = emptyList())
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private fun newStack() = StackSession(
+        id = "s${System.currentTimeMillis()}",
+        startedAt = System.currentTimeMillis()
+    )
+
+    private var letterCounter = 0
+    private fun newLetterId(): String = "l${System.currentTimeMillis()}_${letterCounter++}"
+
+    /**
+     * Where the labelling pointer belongs: the first letter in the reversed queue that has not
+     * been written yet. Deriving it from the letters instead of storing it separately means the
+     * app resumes at the right envelope after being closed mid-pile.
+     */
+    private fun firstUnlabeled(stack: StackSession?): Int {
+        val queue = stack?.labellingOrder ?: return 0
+        val index = queue.indexOfFirst { !it.labeled }
+        return if (index < 0) 0 else index
+    }
+}
